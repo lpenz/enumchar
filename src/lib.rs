@@ -23,28 +23,30 @@ fn variantdata_get(dataenum: &syn::DataEnum) -> Result<Vec<VariantData>> {
         .iter()
         .map(|variant| {
             let ident = &variant.ident;
-            let Some(expr) = variant.attrs.iter().find_map(|attr| {
-                attr.path()
-                    .is_ident("char")
-                    .then(|| attr.parse_args().ok())
-                    .flatten()
-            }) else {
+            let Some(attr) = variant.attrs.iter().find(|attr| attr.path().is_ident("char")) else {
                 return Ok::<VariantData, syn::Error>(VariantData {
                     ident: ident.clone(),
                     varchar: None,
                 });
             };
+            let invalid = || {
+                Error::new_spanned(
+                    attr,
+                    format!(
+                        "variant {} has invalid EnumChar char attribute, expected #[char('<char>')]",
+                        ident
+                    ),
+                )
+            };
+            // A malformed attribute has to be an error and not "no char": the
+            // mere presence of `#[char]` is what tells us that the variant has a
+            // char, so silently dropping the value would generate invalid code.
+            let expr = attr.parse_args::<syn::Expr>().map_err(|_| invalid())?;
             let syn::Expr::Lit(lit) = expr else {
-                return Err(syn::Error::new(
-                    ident.span(),
-                    format!("variant {} has invalid EnumChar char type", ident),
-                ));
+                return Err(invalid());
             };
             let syn::Lit::Char(c) = lit.lit else {
-                return Err(syn::Error::new(
-                    ident.span(),
-                    format!("variant {} has invalid EnumChar char type", ident),
-                ));
+                return Err(invalid());
             };
             Ok::<VariantData, syn::Error>(VariantData {
                 ident: ident.clone(),
@@ -52,15 +54,6 @@ fn variantdata_get(dataenum: &syn::DataEnum) -> Result<Vec<VariantData>> {
             })
         })
         .collect::<Result<Vec<VariantData>>>()
-}
-
-fn has_variant_without_char(dataenum: &syn::DataEnum) -> bool {
-    !dataenum.variants.iter().all(|variant| {
-        variant
-            .attrs
-            .iter()
-            .any(|attr| attr.path().is_ident("char"))
-    })
 }
 
 fn check_enumchars_unique(vdata: &[VariantData]) -> syn::Result<()> {
@@ -219,12 +212,15 @@ fn my_derive(input: &syn::DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
     let vdata = variantdata_get(dataenum)?;
     check_enumchars_unique(&vdata)?;
     let tryfrom_char_code = tryfrom_char_gen(topid, &vdata);
-    let into_char_code = if has_variant_without_char(dataenum) {
-        tryinto_char_gen(topid, &vdata)
-    } else {
+    // Decide from the parsed data and not from the raw attributes, which would
+    // disagree with `variantdata_get` on malformed attributes.
+    let all_have_char = vdata.iter().all(|vd| vd.varchar.is_some());
+    let into_char_code = if all_have_char {
         into_char_gen(topid, &vdata)
+    } else {
+        tryinto_char_gen(topid, &vdata)
     };
-    let display_code = if !has_variant_without_char(dataenum) {
+    let display_code = if all_have_char {
         display_gen(topid)
     } else {
         quote! {}
