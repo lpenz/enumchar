@@ -1,3 +1,5 @@
+# enumchar
+
 *enumchar* is a simple rust derive proc_macro for `enums` where each
 variant corresponds to a `char`.
 
